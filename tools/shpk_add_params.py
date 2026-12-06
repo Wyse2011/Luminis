@@ -3,7 +3,7 @@
 # Usage (from D:\luminis):
 #   python tools\shpk_add_params.py IN.shpk OUT.shpk
 #
-# Adds nineteen float4 material parameters at the end of the material buffer:
+# Adds twenty float4 material parameters at the end of the material buffer:
 #   g_LuminisColor  (tint RGB, intensity)            default 1, 1, 1, 0   <- intensity 0: no glow
 #   g_LuminisLight  (dark start, dark end, mode, sensitivity)  default 0.02, 0.15, 1, 1
 #   g_LuminisMisc   (color source, area mix, glow area, debug view)     default 1, 0.5, 0, 0
@@ -18,6 +18,8 @@
 #   g_LuminisL2AnimColor (layer 2 color 2 RGB, layer 2 color source)     default blue, source 2
 #   g_LuminisL2AnimColor3, ...4 (layer 2's own colors 3, 4 RGB)          default green, yellow
 #   g_LuminisRows1..4 (gear: per color table row 0 animated, 1 static, 2 off; rows 1-4 .. 13-16) default 0
+#   g_LuminisKey (safety key 1234.5625, -2741.125): the shaders only glow when they read this exact
+#                 value, so a material buffer without Luminis settings never glows. Never edit it.
 # and grows every g_MaterialParameter buffer declaration to match. Shader blobs are untouched;
 # run shpk_patch.py on the result to swap in the Luminis shaders.
 #
@@ -47,7 +49,9 @@ PARAMS = [
     ("g_LuminisRows2", (0.0, 0.0, 0.0, 0.0)),
     ("g_LuminisRows3", (0.0, 0.0, 0.0, 0.0)),
     ("g_LuminisRows4", (0.0, 0.0, 0.0, 0.0)),
+    ("g_LuminisKey", (1234.5625, -2741.125, 0.0, 0.0)),
 ]
+LUMINIS_BASE = 26   # the shaders read the Luminis settings from g_MaterialParameter[26] on
 MATERIAL_BUFFER_ID = 0x64D12851  # g_MaterialParameter
 
 def name_id(name):
@@ -88,6 +92,9 @@ def main():
         fail("this package has no material default values block; layout differs from expected")
     if mat_size % 16:
         fail(f"material buffer size {mat_size} is not a whole number of float4s")
+    if mat_size != 16 * LUMINIS_BASE:
+        fail(f"the material buffer has {mat_size // 16} registers, the Luminis shaders expect {LUMINIS_BASE}. "
+             "The game changed this shader package; the Luminis slot numbers need updating before a build.")
 
     # Material parameter table starts right after the last shader entry and its resources.
     entries = find_shader_entries(d, blobs_off, strings_off)

@@ -53,6 +53,20 @@
   #define LUMINIS_P3 float4(0.0, 2.0, 0.0, 0.0)   // detail off
 #endif
 
+// Safety key (g_LuminisKey). The shader package's default for it is the pair below, so every material
+// drawn with properly loaded Luminis settings reads it, whether or not the material file lists it.
+// Materials the game draws with a material buffer that doesn't hold Luminis settings (vanilla gear,
+// minions and NPCs, where the Luminis slots read unrelated memory) don't match: they never glow.
+#define LUMINIS_KEY_X 1234.5625
+#define LUMINIS_KEY_Y (-2741.125)
+#ifdef LUMINIS_KEY
+  #define LUMINIS_KEY_OK (abs(LUMINIS_KEY.x - LUMINIS_KEY_X) < 0.01 && abs(LUMINIS_KEY.y - LUMINIS_KEY_Y) < 0.01)
+#else
+  #define LUMINIS_KEY_OK true
+#endif
+// Brightest glow allowed. Also turns broken values (NaN, infinity) into no glow instead of bloom blobs.
+#define LUMINIS_MAX_EMISSIVE 64.0
+
 #define LUMINIS_MODE_ALWAYS 0
 #define LUMINIS_MODE_DARK   1
 #define LUMINIS_MODE_LIGHT  2
@@ -163,7 +177,9 @@ float3 Luminis_HueRotate(float3 c, float shift)
     float4 p = lerp(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
     float4 q = lerp(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
     float  d = q.x - min(q.w, q.y);
-    float3 hsv = float3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+    // The epsilons must survive the build's text disassembly, which keeps 6 decimals: 1e-10 became 0,
+    // so gray or black pixels divided 0 by 0 and the NaN turned the whole material black.
+    float3 hsv = float3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-4)), d / (q.x + 1e-4), q.x);
     hsv.x = frac(hsv.x + shift);
     float3 rgb = saturate(abs(frac(hsv.xxx + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
     return hsv.z * lerp(float3(1.0, 1.0, 1.0), rgb, hsv.y);
@@ -288,8 +304,11 @@ LuminisOutput Luminis_Evaluate(LuminisInput i)
     float3 l2emit   = l2color * l2mask * max(l2c.w, 0.0) * l2gate * l2gain;
 
     LuminisOutput o;
+    bool   keyOK  = LUMINIS_KEY_OK;
     o.emissive    = baseColor * mask * intensity * gate * animGain + l2emit;
-    o.debugActive = (debugView >= 1 && debugView <= 7);   // unknown (newer) debug views: off
+    // min/max return the other operand for NaN, so this also clears NaN; the key gate comes last.
+    o.emissive    = keyOK ? min(max(o.emissive, 0.0), LUMINIS_MAX_EMISSIVE) : float3(0.0, 0.0, 0.0);
+    o.debugActive = keyOK && (debugView >= 1 && debugView <= 7);   // unknown (newer) debug views: off
     o.debugColor  = float3(0.0, 0.0, 0.0);
 
     if (debugView == 1)      o.debugColor = mask.xxx;

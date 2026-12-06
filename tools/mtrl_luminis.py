@@ -57,6 +57,10 @@ SHADER_DEFAULTS = {"skin.shpk": {"color": (1, 1, 1, 0), "misc": (2, 0.5, 0, 0)},
 # Which texture slot holds the glow layer ("Luminis texture") for each shader.
 GLOW_TEXTURE_SLOT = {k: "g_SamplerLuminis" for k in ("hair.shpk", "skin.shpk", "iris.shpk", "characterlegacy.shpk", "character.shpk")}
 
+# Safety key: the shaders only glow when g_LuminisKey reads exactly this. The shader package's default
+# already supplies it; writing it into the material as well makes the material independent of that.
+KEY_NAME, KEY_VALUE = "g_LuminisKey", (1234.5625, -2741.125, 0.0, 0.0)
+
 def fail(msg):
     sys.exit(f"STOPPED: {msg}\nNothing was written.")
 
@@ -152,11 +156,14 @@ def apply_luminis(data, values=None, glow_texture=None, glow_texture2=None):
     vsz, kc, cc, sc = struct.unpack_from("<HHHH", d, hdr)
     samps_at = hdr + 12 + 8 * kc + 8 * cc
     ids = {k: name_id(n) for k, n in NAMES.items()}
-    missing = [k for k in NAMES if ids[k] not in consts]
+    ids["key"] = name_id(KEY_NAME)
+    missing = [k for k in ids if ids[k] not in consts]
+    shader_defaults_key = {"key": KEY_VALUE}
     shader_defaults = {**DEFAULTS, **SHADER_DEFAULTS.get((shader_package_name(d) or "").lower(), {})}
     if missing:
         new_entries = b"".join(struct.pack("<IHH", ids[k], vsz + 16 * j, 16) for j, k in enumerate(missing))
-        new_vals = b"".join(struct.pack("<4f", *(values.get(k) or shader_defaults[k])) for k in missing)
+        new_vals = b"".join(struct.pack("<4f", *(values.get(k) or {**shader_defaults, **shader_defaults_key}[k]))
+                           for k in missing)
         d = d[:samps_at] + new_entries + d[samps_at:] + new_vals
         struct.pack_into("<H", d, 4, len(d))
         struct.pack_into("<HHHH", d, hdr, vsz + len(new_vals), kc, cc + len(missing), sc)
@@ -168,7 +175,9 @@ def apply_luminis(data, values=None, glow_texture=None, glow_texture2=None):
             if size != 16:
                 raise MaterialError(f"{NAMES[k]} has unexpected size {size}")
             struct.pack_into("<4f", d, vals_at + off, *v)
-    action = ("added " + ", ".join(NAMES[k] for k in missing)) if missing else "updated"
+    off, _ = consts[ids["key"]]
+    struct.pack_into("<4f", d, vals_at + off, *KEY_VALUE)   # always the exact key
+    action = ("added " + ", ".join(NAMES.get(k, KEY_NAME) for k in missing)) if missing else "updated"
     if glow_texture:
         d = set_glow_texture(d, glow_texture.strip().replace("\\", "/").lower())
     if glow_texture2:

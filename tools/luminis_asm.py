@@ -15,7 +15,20 @@ import json, pathlib, re, shutil, subprocess, sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DECOMPILER = ROOT / "tools" / "3dmigoto" / "cmd_Decompiler.exe"
 INCLUDE = ROOT / "include"
-MATERIAL_REGS = 45  # g_MaterialParameter size including the Luminis slots 26..44
+MATERIAL_REGS = 46  # g_MaterialParameter size including the Luminis slots 26..45 (45 = safety key)
+LUMINIS_KEY = (1234.5625, -2741.125)  # must match luminis_glow.hlsli and shpk_add_params.py
+
+# The epilogue passes through fxc's text listing, which prints constants with 6 decimals. A
+# constant smaller than 0.000005 becomes exactly 0 there (1e-10 did, and divided 0 by 0).
+TINY_LITERAL = re.compile(r"(?<![\w.])(\d+\.?\d*(?:[eE][-+]?\d+)?)(?![\w.])")
+
+def check_literals(src):
+    code = re.sub(r"//[^\n]*", "", src)
+    for m in TINY_LITERAL.finditer(code):
+        v = float(m.group(1))
+        if 0.0 < v < 5e-6:
+            raise SystemExit(f"constant {m.group(1)} is too small: the assembly listing rounds it to 0. "
+                             "Use 0.0001 or larger.")
 
 COMMON_HEADER = r"""
 cbuffer cbMat     : register(b0)     {{ float4 g_MaterialParameter[{regs}]; }}
@@ -33,6 +46,7 @@ cbuffer cbAmbient : register(b{amb}) {{ float4 g_AmbientParam[10]; }}
 #define LUMINIS_P10 g_MaterialParameter[36]
 #define LUMINIS_P11 g_MaterialParameter[37]
 #define LUMINIS_ROWS_BASE 41
+#define LUMINIS_KEY g_MaterialParameter[45]
 #define LUMINIS_P12 g_MaterialParameter[38]
 #define LUMINIS_P13 g_MaterialParameter[39]
 #define LUMINIS_P14 g_MaterialParameter[40]
@@ -365,7 +379,8 @@ def patch_one(profile, n, out_dir, work_root):
         raise Skip("couldn't find dcl_temps")
     base = int(lines[temps_i[0]].split()[1])
     lit_reg, cap_reg, layer_reg, layer2_reg = f"r{base}", f"r{base + 1}", f"r{base + 2}", f"r{base + 3}"
-    first_stub_reg = base + 4
+    key_reg = f"r{base + 4}"   # scratch for the safety key check
+    first_stub_reg = base + 5
 
     # Final color: the multiply by g_InstanceParameter.m_MulColor (cb[0]) right before output.
     mul_re = re.compile(rf"(\s*)mul (r\d+)\.xyz, (?:(r\d+\.\w+), cb{inst_b}\[0\]\.xyzx|cb{inst_b}\[0\]\.xyzx, (r\d+\.\w+))\s*$")
@@ -455,7 +470,12 @@ def patch_one(profile, n, out_dir, work_root):
                     "// ---- Luminis capture: color table emissive ----",
                     f"{eind}mov {cap_reg}.xyz, {esrc}",
                     lines[emi_i[0]],
+                    # only when this material really carries Luminis settings (safety key matches)
                     f"{eind}eq {cap_reg}.w, cb0[28].z, l(2.000000)",
+                    f"{eind}eq {key_reg}.x, cb0[45].x, l({LUMINIS_KEY[0]:.6f})",
+                    f"{eind}eq {key_reg}.y, cb0[45].y, l({LUMINIS_KEY[1]:.6f})",
+                    f"{eind}and {key_reg}.x, {key_reg}.x, {key_reg}.y",
+                    f"{eind}and {cap_reg}.w, {cap_reg}.w, {key_reg}.x",
                     f"{eind}movc {edst}.xyz, {cap_reg}.wwww, l(0,0,0,0), {edst}.xyzx"])
         lum_t = max(tex_slots) + 1
         extra_tex = [("g_SamplerLuminis", lum_t, smp_s, True), ("g_SamplerLuminis2", lum_t + 1, smp_s, True)]
@@ -469,6 +489,7 @@ def patch_one(profile, n, out_dir, work_root):
     else:
         raise Skip(f"unknown profile {profile}")
 
+    check_literals(stub_src + (INCLUDE / "luminis_glow.hlsli").read_text())
     stub = work / "epilogue.hlsl"
     stub.write_text(f"// Luminis epilogue, {profile} pixel shader #{n} (generated)\n" + stub_src)
     run(["fxc", "/nologo", "/T", "ps_5_0", "/E", "main", "/O3", "/I", INCLUDE,

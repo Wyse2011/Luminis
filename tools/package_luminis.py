@@ -49,6 +49,8 @@ def check_shpk(path):
         sys.exit(f"STOPPED: {path} doesn't carry the Luminis parameters (still vanilla?). Rebuild it first.")
     if struct.pack("<I", luminis_id("g_LuminisRows1")) not in d[:blobs_off]:
         sys.exit(f"STOPPED: {path} is from an older Luminis build (no row settings). Rebuild it, so every part matches.")
+    if struct.pack("<I", luminis_id("g_LuminisKey")) not in d[:blobs_off]:
+        sys.exit(f"STOPPED: {path} is from an older Luminis build (no safety key). Rebuild it, so every part matches.")
     return d
 
 def main():
